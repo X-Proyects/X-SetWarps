@@ -1,23 +1,25 @@
 package com.fabian.xsetwarps.commands;
 
+import com.fabian.xapi.utils.DebugLogger;
 import com.fabian.xsetwarps.XSetWarps;
 import com.fabian.xsetwarps.managers.LanguageManager;
 import com.fabian.xsetwarps.models.Warp;
-import com.fabian.xsetwarps.utils.DebugLogger;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 
 public class DelWarpCommand implements CommandExecutor {
     private final XSetWarps plugin;
+    private final DebugLogger.Context debug;
 
     public DelWarpCommand(XSetWarps plugin) {
         this.plugin = plugin;
+        this.debug = DebugLogger.forPlugin(plugin, "X-SetWarps");
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        DebugLogger.debug("DelWarpCommand", "onCommand() called by " + sender.getName() + ", args: " + String.join(" ", args));
+        debug.debug("DelWarpCommand", "onCommand() called by " + sender.getName() + ", args: " + String.join(" ", args));
         LanguageManager lang = plugin.getLanguageManager();
 
         if (!sender.hasPermission("xsetwarps.delwarp")) {
@@ -39,7 +41,7 @@ public class DelWarpCommand implements CommandExecutor {
         }
 
         plugin.getWarpManager().deleteWarp(warp.getName());
-        DebugLogger.debug("DelWarpCommand", "Warp deleted: " + warp.getName());
+        debug.debug("DelWarpCommand", "Warp deleted: " + warp.getName());
         sender.sendMessage(lang.getMessage(sender, "warp-deleted", "%warp%", warp.getName()));
         return true;
     }

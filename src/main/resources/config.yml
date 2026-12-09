@@ -21,14 +21,13 @@
 #   - Teleport effects (sounds, particles) on warp
 #   - Per-warp descriptions shown in GUI and /warpinfo
 #   - PlaceholderAPI expansion with warp-related placeholders
-#   - WorldEdit schematic support for 1.8.8
 #
-# Supported versions: 1.13 - 1.21+ (Paper, Spigot, Folia, Purpur)
-# Compatibility library: XSeries (cross-version materials & sounds)
+# Supported versions: 1.8.8 - 1.21+ (Paper, Spigot, Folia, Purpur)
+# Shared library: X-API (cross-version materials, skulls, sounds & menus)
 
 # ------------------------------------------------------------------------------
 # LANGUAGE
-# The plugin loads messages from /plugins/X-SetWarps/messages/<lang>.yml
+# The plugin loads messages from /plugins/X-SetWarps/messages/messages_<lang>.yml
 # Available by default: en, es, pt, ja, ru
 # You can create custom language files — copy any existing .yml and translate it.
 # Change language in-game: /xsetwarp locate <language>
@@ -122,7 +121,7 @@ teleport:
   #   /xsetwarp setwarpcooldown <warp> <seconds>
   #   /xsetwarp setwarpcooldown <warp> default    ← reset to this global value
   # 
-  # Players with 'xsetwarps.bypass.cooldown' ignore all cooldowns.
+  # Players with 'xsetwarps.bypass-cooldown' ignore all cooldowns.
   # ------------------------------------------------------------------------------
   cooldown: 0
 

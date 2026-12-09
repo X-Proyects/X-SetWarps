@@ -1,11 +1,12 @@
 name: X-SetWarps
-version: 1.4
+version: 1.5
 main: com.fabian.xsetwarps.XSetWarps
 api-version: 1.13
 folia-supported: true
 authors: [Fabian]
 website: https://xproyects.qzz.io
 description: "A simple setwarps plugin and customizable."
+depend: [X-API]
 softdepend: [PlaceholderAPI, Essentials, CMI]
 
 commands:
@@ -40,6 +41,7 @@ permissions:
       xsetwarps.warpinfo: true
       xsetwarps.warp.*: true
       xsetwarps.bypass-cooldown: true
+      xsetwarps.bypass-limit: true
       xsetwarps.export: true
       xsetwarps.import: true
       xsetwarps.admin.forcemessages: true

@@ -1,16 +1,19 @@
 package com.fabian.xsetwarps.hooks;
 
+import com.fabian.xapi.utils.DebugLogger;
 import com.fabian.xsetwarps.XSetWarps;
 import com.fabian.xsetwarps.models.Warp;
-import com.fabian.xsetwarps.utils.DebugLogger;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Player;
 
 public class PlaceholderHook extends PlaceholderExpansion {
     private final XSetWarps plugin;
+    private final DebugLogger.Context debug;
 
     public PlaceholderHook(XSetWarps plugin) {
         this.plugin = plugin;
+        this.debug = DebugLogger.forPlugin(plugin, "X-SetWarps");
     }
 
     @Override
@@ -35,7 +38,9 @@ public class PlaceholderHook extends PlaceholderExpansion {
 
     @Override
     public String onRequest(OfflinePlayer player, String params) {
-        DebugLogger.debug("PlaceholderHook", "onRequest() params: " + params);
+        if (params == null) return null;
+        debug.debug("PlaceholderHook", "onRequest() params: " + params);
+
         if (params.equalsIgnoreCase("total")) {
             return String.valueOf(plugin.getWarpManager().getTotalWarpCount());
         }
@@ -47,17 +52,30 @@ public class PlaceholderHook extends PlaceholderExpansion {
             return last != null ? last : "-";
         }
 
+        if (params.equalsIgnoreCase("global_cooldown")) {
+            int globalCooldownSeconds = plugin.getConfig().getInt("teleport.global-cooldown", 0);
+            long remaining = plugin.getCooldownManager().getGlobalRemainingSeconds(player.getUniqueId(), globalCooldownSeconds);
+            return String.valueOf(remaining);
+        }
+
         if (params.startsWith("cooldown_")) {
             String warpName = params.substring(9);
-            int cooldownSeconds = plugin.getConfig().getInt("teleport.cooldown", 0);
-            long remaining = plugin.getCooldownManager().getRemainingSeconds(player.getUniqueId(), warpName, cooldownSeconds);
-            DebugLogger.debug("PlaceholderHook", "Cooldown placeholder for warp \"" + warpName + "\": " + remaining + "s remaining");
+            Warp warp = plugin.getWarpManager().getWarp(warpName);
+            int globalDefault = plugin.getConfig().getInt("teleport.cooldown", 0);
+            int effectiveCooldown = warp != null ? warp.getEffectiveCooldown(globalDefault) : globalDefault;
+            long remaining = plugin.getCooldownManager().getRemainingSeconds(player.getUniqueId(), warpName, effectiveCooldown);
+            debug.debug("PlaceholderHook", "Cooldown placeholder for warp \"" + warpName + "\": " + remaining + "s remaining");
             return String.valueOf(remaining);
         }
 
         if (params.startsWith("has_")) {
             String warpName = params.substring(4);
-            return String.valueOf(player.getPlayer() != null && player.getPlayer().hasPermission("xsetwarps.warp." + warpName.toLowerCase()));
+            Warp warp = plugin.getWarpManager().getWarp(warpName);
+            Player online = player.getPlayer();
+            if (warp == null || online == null) {
+                return "false";
+            }
+            return String.valueOf(plugin.getWarpManager().hasWarpAccess(online, warp));
         }
 
         if (params.startsWith("warp_world_")) {
@@ -72,7 +90,7 @@ public class PlaceholderHook extends PlaceholderExpansion {
             return warp != null ? warp.getDescription() : "-";
         }
 
-        DebugLogger.debug("PlaceholderHook", "Unresolved placeholder: " + params);
+        debug.debug("PlaceholderHook", "Unresolved placeholder: " + params);
         return null;
     }
 }

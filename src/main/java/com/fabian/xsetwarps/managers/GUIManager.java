@@ -1,35 +1,27 @@
 package com.fabian.xsetwarps.managers;
 
+import com.fabian.xapi.colors.TextUtil;
+import com.fabian.xapi.utils.DebugLogger;
+import com.fabian.xapi.utils.InventoryUtil;
+import com.fabian.xapi.utils.ItemBuilder;
 import com.fabian.xsetwarps.XSetWarps;
-import com.fabian.xsetwarps.menus.WarpGUIHolder;
+import com.fabian.xsetwarps.menus.WarpMenu;
 import com.fabian.xsetwarps.models.Warp;
-import com.fabian.xsetwarps.utils.ColorUtils;
-import com.fabian.xsetwarps.utils.DebugLogger;
-
-import com.cryptomorin.xseries.XMaterial;
-import com.cryptomorin.xseries.profiles.builder.XSkull;
-import com.cryptomorin.xseries.profiles.objects.Profileable;
-
-import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.SkullMeta;
 
 import java.io.File;
 import java.util.*;
-import java.util.stream.Collectors;
 
-@SuppressWarnings("deprecation")
 public class GUIManager {
 
     private final XSetWarps plugin;
+    private final DebugLogger.Context debug;
 
-    private String guiTitle;
+    private String rawTitle;
     private int guiRows;
 
     private String fillerMaterial;
@@ -55,17 +47,13 @@ public class GUIManager {
     private final Map<String, WarpItemConfig> predefinedItems = new LinkedHashMap<>();
     private final List<WarpItemConfig> staticItems = new ArrayList<>();
 
-    private static final int ITEMS_PER_PAGE = 28;
-
-    private final Map<UUID, Map<Integer, String>> openWarpSlots = new HashMap<>();
-
-    private static class WarpItemConfig {
-        final int slot;
-        final String material;
-        final String skullTexture;
-        final String skullPlayer;
-        final String name;
-        final List<String> lore;
+    public static class WarpItemConfig {
+        public final int slot;
+        public final String material;
+        public final String skullTexture;
+        public final String skullPlayer;
+        public final String name;
+        public final List<String> lore;
 
         WarpItemConfig(int slot, String material, String skullTexture, String skullPlayer,
                        String name, List<String> lore) {
@@ -80,12 +68,13 @@ public class GUIManager {
 
     public GUIManager(XSetWarps plugin) {
         this.plugin = plugin;
-        DebugLogger.debug("GUIManager", "Constructing GUIManager...");
+        this.debug = DebugLogger.forPlugin(plugin, "X-SetWarps");
+        debug.debug("GUIManager", "Constructing GUIManager...");
         loadConfig();
     }
 
     public void loadConfig() {
-        DebugLogger.debug("GUIManager", "Loading GUI config...");
+        debug.debug("GUIManager", "Loading GUI config...");
         File guiFile = new File(plugin.getDataFolder(), "gui.yml");
         if (!guiFile.exists()) {
             plugin.saveResource("gui.yml", false);
@@ -93,18 +82,18 @@ public class GUIManager {
 
         FileConfiguration config = YamlConfiguration.loadConfiguration(guiFile);
 
-        guiTitle = ColorUtils.translateColors(config.getString("gui.title", "&8Warps"));
-        guiRows = config.getInt("gui.rows", 4);
+        rawTitle = config.getString("gui.title", "&8Warps");
+        guiRows = Math.max(1, Math.min(6, config.getInt("gui.rows", 4)));
         usePlayerHeads = config.getBoolean("gui.use-player-heads", false);
 
         fillerMaterial = config.getString("filler.material", "BLACK_STAINED_GLASS_PANE");
-        fillerName = ColorUtils.translateColors(config.getString("filler.name", " "));
+        fillerName = config.getString("filler.name", " ");
 
         closeSlot = config.getInt("buttons.close.slot", 31);
         closeMaterial = config.getString("buttons.close.material", "PLAYER_HEAD");
         closeTexture = config.getString("buttons.close.skull-texture", "");
-        closeName = ColorUtils.translateColors(config.getString("buttons.close.name", "&fClose"));
-        closeLore = translateLore(config.getStringList("buttons.close.lore"));
+        closeName = config.getString("buttons.close.name", "&fClose");
+        closeLore = config.getStringList("buttons.close.lore");
 
         prevPageSlot = config.getInt("navigation.prev-page.slot", 27);
         nextPageSlot = config.getInt("navigation.next-page.slot", 35);
@@ -113,10 +102,11 @@ public class GUIManager {
         pageInfoSlot = config.getInt("page-info.slot", 31);
         pageInfoMaterial = config.getString("page-info.material", "PAPER");
         pageInfoName = config.getString("page-info.name", "&7Warps: &e%count%");
-        pageInfoLore = translateLore(config.getStringList("page-info.lore"));
+        pageInfoLore = config.getStringList("page-info.lore");
 
         predefinedItems.clear();
         staticItems.clear();
+
         ConfigurationSection warpItemsSection = config.getConfigurationSection("warp-items");
         if (warpItemsSection != null) {
             for (String key : warpItemsSection.getKeys(false)) {
@@ -124,7 +114,6 @@ public class GUIManager {
                 if (itemSection == null) continue;
 
                 String warpName = itemSection.getString("warp");
-
                 WarpItemConfig itemConfig = new WarpItemConfig(
                         itemSection.getInt("slot"),
                         itemSection.getString("material"),
@@ -137,354 +126,177 @@ public class GUIManager {
                 if (warpName == null || warpName.isEmpty()) {
                     staticItems.add(itemConfig);
                 } else {
-                    predefinedItems.put(warpName.toLowerCase(), itemConfig);
+                    predefinedItems.put(warpName.toLowerCase(Locale.ROOT), itemConfig);
                 }
             }
         }
     }
 
     public void openWarpsListGUI(Player player, int page) {
-        DebugLogger.debug("GUIManager", "Opening GUI for " + player.getName() + ", page " + page);
-        if (page < 1) page = 1;
-
-        List<Warp> allWarps = plugin.getWarpManager().getAllWarps();
-        List<Warp> dynamicWarpsTotal = new ArrayList<>();
-        for (Warp warp : allWarps) {
-            if (predefinedItems.containsKey(warp.getName().toLowerCase())) continue;
-            dynamicWarpsTotal.add(warp);
-        }
-
-        int totalPages = Math.max(1, (int) Math.ceil((double) dynamicWarpsTotal.size() / ITEMS_PER_PAGE));
-        if (page > totalPages) page = totalPages;
-
-        int inventorySize = guiRows * 9;
-        WarpGUIHolder holder = new WarpGUIHolder(page);
-        Inventory inv = Bukkit.createInventory(holder, inventorySize, guiTitle);
-
-        fillInventory(inv);
-
-        Set<Integer> occupiedSlots = new HashSet<>();
-        occupiedSlots.add(closeSlot);
-        occupiedSlots.add(prevPageSlot);
-        occupiedSlots.add(nextPageSlot);
-        if (pageInfoEnabled) {
-            occupiedSlots.add(pageInfoSlot);
-        }
-
-        Map<Integer, String> slotWarpMap = new HashMap<>();
-
-        // Place ALL predefined items at their slots (always show regardless of warp existence)
-        for (Map.Entry<String, WarpItemConfig> entry : predefinedItems.entrySet()) {
-            WarpItemConfig config = entry.getValue();
-            if (occupiedSlots.contains(config.slot)) continue;
-            Warp warp = plugin.getWarpManager().getWarp(entry.getKey());
-            ItemStack item = (warp != null) ? buildWarpItem(warp, config) : buildStaticItem(config);
-            if (item != null) {
-                inv.setItem(config.slot, item);
-                occupiedSlots.add(config.slot);
-                slotWarpMap.put(config.slot, entry.getKey());
-            }
-        }
-        // Place static decorative items (warp: "")
-        for (WarpItemConfig config : staticItems) {
-            if (occupiedSlots.contains(config.slot)) continue;
-            ItemStack item = buildStaticItem(config);
-            if (item != null) {
-                inv.setItem(config.slot, item);
-                occupiedSlots.add(config.slot);
-            }
-        }
-
-        int startIndex = (page - 1) * ITEMS_PER_PAGE;
-        int endIndex = Math.min(startIndex + ITEMS_PER_PAGE, dynamicWarpsTotal.size());
-        List<Warp> dynamicWarps = dynamicWarpsTotal.subList(startIndex, endIndex);
-
-        List<Integer> availableSlots = new ArrayList<>();
-        for (int i = 0; i < inventorySize; i++) {
-            if (!occupiedSlots.contains(i)) {
-                availableSlots.add(i);
-            }
-        }
-
-        for (int i = 0; i < dynamicWarps.size() && i < availableSlots.size(); i++) {
-            Warp warp = dynamicWarps.get(i);
-            int slot = availableSlots.get(i);
-            ItemStack item = buildDynamicWarpItem(warp);
-            inv.setItem(slot, item);
-            slotWarpMap.put(slot, warp.getName());
-        }
-
-        addCloseButton(inv);
-
-        if (pageInfoEnabled) {
-            ItemStack pageInfoItem = buildPageInfoItem(allWarps.size());
-            inv.setItem(pageInfoSlot, pageInfoItem);
-        }
-
-        if (totalPages > 1) {
-            addPageNavigation(inv, page, totalPages);
-        }
-
-        openWarpSlots.put(player.getUniqueId(), slotWarpMap);
-        player.openInventory(inv);
-        DebugLogger.debug("GUIManager", "GUI opened for " + player.getName() + ", " + dynamicWarps.size() + " warp items on page " + page + "/" + totalPages);
+        if (player == null) return;
+        debug.debug("GUIManager", "Opening GUI for " + player.getName() + ", page " + page);
+        new WarpMenu(plugin, this, player, page).open(player);
     }
 
-    private void fillInventory(Inventory inv) {
-        XMaterial xFiller = XMaterial.matchXMaterial(fillerMaterial).orElse(XMaterial.BLACK_STAINED_GLASS_PANE);
-        ItemStack filler = xFiller.parseItem();
-        if (filler != null) {
-            ItemMeta meta = filler.getItemMeta();
-            if (meta != null) {
-                meta.setDisplayName(fillerName);
-                filler.setItemMeta(meta);
-            }
+    public ItemStack buildFillerItem() {
+        ItemStack base = InventoryUtil.createItem(fillerMaterial, 1, null);
+        if (base == null) {
+            base = InventoryUtil.createItem("BLACK_STAINED_GLASS_PANE");
         }
-        if (filler != null) {
-            for (int i = 0; i < inv.getSize(); i++) {
-                inv.setItem(i, filler.clone());
-            }
-        }
+        return InventoryUtil.builder(base)
+                .name(fillerName != null ? fillerName : " ")
+                .build();
     }
 
-    private void addCloseButton(Inventory inv) {
-        ItemStack closeItem = buildSkullItem(closeMaterial, closeTexture, null);
-        if (closeItem == null) {
-            XMaterial xMat = XMaterial.matchXMaterial(closeMaterial).orElse(XMaterial.BARRIER);
-            closeItem = xMat.parseItem();
-        }
-        if (closeItem != null) {
-            ItemMeta meta = closeItem.getItemMeta();
-            if (meta != null) {
-                meta.setDisplayName(closeName);
-                meta.setLore(closeLore.isEmpty() ? null : closeLore);
-                closeItem.setItemMeta(meta);
-            }
-        }
-        if (closeItem != null) {
-            inv.setItem(closeSlot, closeItem);
-        }
-    }
-
-    private void addPageNavigation(Inventory inv, int currentPage, int totalPages) {
-        if (currentPage > 1) {
-            ItemStack prevItem = XMaterial.ARROW.parseItem();
-            if (prevItem != null) {
-                ItemMeta meta = prevItem.getItemMeta();
-                if (meta != null) {
-                    meta.setDisplayName(ColorUtils.translateColors("&e&l\u00ab Previous Page"));
-                    meta.setLore(Collections.singletonList(
-                            ColorUtils.translateColors("&7Page " + (currentPage - 1) + " of " + totalPages)));
-                    prevItem.setItemMeta(meta);
-                }
-                inv.setItem(prevPageSlot, prevItem);
-            }
-        }
-
-        if (currentPage < totalPages) {
-            ItemStack nextItem = XMaterial.ARROW.parseItem();
-            if (nextItem != null) {
-                ItemMeta meta = nextItem.getItemMeta();
-                if (meta != null) {
-                    meta.setDisplayName(ColorUtils.translateColors("&e&lNext Page \u00bb"));
-                    meta.setLore(Collections.singletonList(
-                            ColorUtils.translateColors("&7Page " + (currentPage + 1) + " of " + totalPages)));
-                    nextItem.setItemMeta(meta);
-                }
-                inv.setItem(nextPageSlot, nextItem);
-            }
-        }
-    }
-
-    private ItemStack buildWarpItem(Warp warp, WarpItemConfig preset) {
-        String name = preset.name != null && !preset.name.isEmpty()
-                ? ColorUtils.translateColors(preset.name)
-                : ColorUtils.translateColors("&e" + warp.getName());
-
-        List<String> lore = preset.lore != null && !preset.lore.isEmpty()
-                ? translateLore(preset.lore)
-                : new ArrayList<>();
-
-        ItemStack item;
-
-        if (isSkullMaterial(preset.material)) {
-            item = buildSkullItem(preset.material, preset.skullTexture, preset.skullPlayer);
+    public ItemStack buildCloseItem() {
+        ItemBuilder builder;
+        if (isSkullMaterial(closeMaterial)) {
+            builder = createSkullBuilder(closeTexture, null);
         } else {
-            XMaterial xMat = XMaterial.matchXMaterial(preset.material).orElse(null);
-            if (xMat == null) {
-                xMat = XMaterial.ENDER_PEARL;
+            ItemStack base = InventoryUtil.createItem(closeMaterial, 1, null);
+            if (base == null) {
+                base = InventoryUtil.createItem("BARRIER");
             }
-            item = xMat.parseItem();
+            builder = ItemBuilder.of(base);
         }
 
-        if (item == null) {
-            item = XMaterial.ENDER_PEARL.parseItem();
+        builder.name(closeName != null ? closeName : "&fClose");
+        if (closeLore != null && !closeLore.isEmpty()) {
+            builder.lore(closeLore);
         }
-        if (item == null) return null;
-
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(name);
-            if (!lore.isEmpty()) {
-                meta.setLore(lore);
-            }
-            item.setItemMeta(meta);
-        }
-
-        return item;
+        return builder.build();
     }
 
-    private ItemStack buildStaticItem(WarpItemConfig config) {
+    public ItemStack buildPrevPageItem(int currentPage, int totalPages) {
+        return InventoryUtil.builder("ARROW")
+                .name("&e&l\u00ab Previous Page")
+                .lore("&7Page " + (currentPage - 1) + " of " + totalPages)
+                .build();
+    }
+
+    public ItemStack buildNextPageItem(int currentPage, int totalPages) {
+        return InventoryUtil.builder("ARROW")
+                .name("&e&lNext Page \u00bb")
+                .lore("&7Page " + (currentPage + 1) + " of " + totalPages)
+                .build();
+    }
+
+    public ItemStack buildWarpItem(Warp warp, WarpItemConfig preset) {
+        String name = preset.name != null && !preset.name.isEmpty()
+                ? preset.name
+                : "&e" + warp.getName();
+
+        List<String> lore = preset.lore != null ? preset.lore : Collections.emptyList();
+
+        ItemBuilder builder;
+        if (isSkullMaterial(preset.material)) {
+            builder = createSkullBuilder(preset.skullTexture, preset.skullPlayer);
+        } else {
+            ItemStack base = InventoryUtil.createItem(preset.material, 1, null);
+            if (base == null) {
+                base = InventoryUtil.createItem("ENDER_PEARL");
+            }
+            builder = ItemBuilder.of(base);
+        }
+
+        builder.name(name);
+        if (!lore.isEmpty()) {
+            builder.lore(lore);
+        }
+        return builder.build();
+    }
+
+    public ItemStack buildStaticItem(WarpItemConfig config) {
+        ItemBuilder builder;
         if (isSkullMaterial(config.material)) {
-            ItemStack item = buildSkullItem(config.material, config.skullTexture, config.skullPlayer);
-            if (item != null) {
-                ItemMeta meta = item.getItemMeta();
-                if (meta != null) {
-                    meta.setDisplayName(ColorUtils.translateColors(config.name));
-                    meta.setLore(translateLore(config.lore));
-                    item.setItemMeta(meta);
-                }
+            builder = createSkullBuilder(config.skullTexture, config.skullPlayer);
+        } else {
+            ItemStack base = InventoryUtil.createItem(config.material, 1, null);
+            if (base == null) {
+                return null;
             }
-            return item;
+            builder = ItemBuilder.of(base);
         }
 
-        XMaterial xMat = XMaterial.matchXMaterial(config.material).orElse(null);
-        if (xMat == null) return null;
-        ItemStack item = xMat.parseItem();
-        if (item == null) return null;
-
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(ColorUtils.translateColors(config.name));
-            meta.setLore(translateLore(config.lore));
-            item.setItemMeta(meta);
+        builder.name(config.name != null ? config.name : " ");
+        if (config.lore != null && !config.lore.isEmpty()) {
+            builder.lore(config.lore);
         }
-        return item;
+        return builder.build();
     }
 
-    private ItemStack buildDynamicWarpItem(Warp warp) {
-        String name = ColorUtils.translateColors("&e" + warp.getName());
+    public ItemStack buildDynamicWarpItem(Warp warp) {
+        String name = "&e" + warp.getName();
         List<String> lore = new ArrayList<>();
         if (warp.getDescription() != null && !warp.getDescription().isEmpty()) {
-            lore.add(ColorUtils.translateColors("&7" + warp.getDescription()));
+            lore.add("&7" + warp.getDescription());
         }
         if (warp.getCreatedBy() != null && !warp.getCreatedBy().equals("unknown")) {
-            lore.add(ColorUtils.translateColors("&7Created by: &f" + warp.getCreatedBy()));
+            lore.add("&7Created by: &f" + warp.getCreatedBy());
         }
-        lore.add(ColorUtils.translateColors("&7Click to teleport!"));
+        lore.add("&7Click to teleport!");
 
-        ItemStack item;
+        ItemBuilder builder;
         if (usePlayerHeads && warp.getCreatedBy() != null && !warp.getCreatedBy().equals("unknown")) {
-            item = buildSkullItem("PLAYER_HEAD", null, warp.getCreatedBy());
-            if (item == null) {
-                item = XMaterial.ENDER_PEARL.parseItem();
-            }
+            builder = ItemBuilder.skullOwner(warp.getCreatedBy());
         } else {
-            item = XMaterial.ENDER_PEARL.parseItem();
-        }
-        if (item == null) return null;
-
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(name);
-            meta.setLore(lore);
-            item.setItemMeta(meta);
+            builder = InventoryUtil.builder("ENDER_PEARL");
         }
 
-        return item;
+        return builder.name(name).lore(lore).build();
     }
 
-    private ItemStack buildPageInfoItem(int totalWarps) {
-        XMaterial xMat = XMaterial.matchXMaterial(pageInfoMaterial).orElse(XMaterial.PAPER);
-        ItemStack item = xMat.parseItem();
-        if (item == null) return null;
-
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            String name = pageInfoName.replace("%count%", String.valueOf(totalWarps));
-            meta.setDisplayName(ColorUtils.translateColors(name));
-            List<String> lore = new ArrayList<>();
-            for (String line : pageInfoLore) {
-                lore.add(line.replace("%count%", String.valueOf(totalWarps)));
-            }
-            meta.setLore(translateLore(lore));
-            item.setItemMeta(meta);
+    public ItemStack buildPageInfoItem(int totalWarps) {
+        ItemStack base = InventoryUtil.createItem(pageInfoMaterial, 1, null);
+        if (base == null) {
+            base = InventoryUtil.createItem("PAPER");
         }
 
-        return item;
+        String name = pageInfoName.replace("%count%", String.valueOf(totalWarps));
+        List<String> lore = new ArrayList<>();
+        for (String line : pageInfoLore) {
+            lore.add(line.replace("%count%", String.valueOf(totalWarps)));
+        }
+
+        ItemBuilder builder = ItemBuilder.of(base).name(name);
+        if (!lore.isEmpty()) {
+            builder.lore(lore);
+        }
+        return builder.build();
     }
 
-    private ItemStack buildSkullItem(String materialName, String skullTexture, String skullPlayer) {
-        if (!isSkullMaterial(materialName)) return null;
-
-        ItemStack skull = XMaterial.PLAYER_HEAD.parseItem();
-        if (skull == null) return null;
-
-        SkullMeta meta = (SkullMeta) skull.getItemMeta();
-        if (meta == null) return skull;
-
-        try {
-            if (skullTexture != null && !skullTexture.isEmpty()) {
-                XSkull.of(meta).profile(Profileable.detect(skullTexture)).apply();
-            } else if (skullPlayer != null && !skullPlayer.isEmpty()) {
-                XSkull.of(meta).profile(Profileable.username(skullPlayer)).apply();
-            }
-        } catch (Exception e) {
-            // Fallback to deprecated setOwner for player names
-            if (skullPlayer != null && !skullPlayer.isEmpty()) {
-                meta.setOwner(skullPlayer);
-            }
+    private ItemBuilder createSkullBuilder(String skullTexture, String skullPlayer) {
+        if (skullTexture != null && !skullTexture.isEmpty()) {
+            return ItemBuilder.skull(skullTexture);
         }
-
-        skull.setItemMeta(meta);
-        return skull;
+        if (skullPlayer != null && !skullPlayer.isEmpty()) {
+            return ItemBuilder.skullOwner(skullPlayer);
+        }
+        return ItemBuilder.skull();
     }
 
     private boolean isSkullMaterial(String materialName) {
         if (materialName == null) return false;
-        String upper = materialName.toUpperCase();
+        String upper = materialName.toUpperCase(Locale.ROOT);
         return upper.equals("PLAYER_HEAD") || upper.equals("HEAD")
                 || upper.equals("SKULL_ITEM") || upper.equals("SKULL");
     }
 
-    private List<String> translateLore(List<String> lore) {
-        if (lore == null) return new ArrayList<>();
-        return lore.stream()
-                .map(ColorUtils::translateColors)
-                .collect(Collectors.toList());
-    }
-
     public void reload() {
-        DebugLogger.debug("GUIManager", "Reloading GUIManager...");
+        debug.debug("GUIManager", "Reloading GUIManager...");
+        InventoryUtil.clearSkullCache();
         loadConfig();
-        openWarpSlots.clear();
-        DebugLogger.debug("GUIManager", "GUIManager reloaded");
+        debug.debug("GUIManager", "GUIManager reloaded");
     }
 
-    public void cleanupPlayer(Player player) {
-        DebugLogger.debug("GUIManager", "Cleaning up GUI data for " + player.getName());
-        openWarpSlots.remove(player.getUniqueId());
-    }
-
-    public String getWarpAtSlot(Player player, int slot) {
-        Map<Integer, String> slots = openWarpSlots.get(player.getUniqueId());
-        if (slots == null) return null;
-        return slots.get(slot);
-    }
-
-    public boolean isCloseSlot(int slot) {
-        return slot == closeSlot;
-    }
-
-    public boolean isPageInfoSlot(int slot) {
-        return pageInfoEnabled && slot == pageInfoSlot;
-    }
-
-    public boolean isPrevPageSlot(int slot) {
-        return slot == prevPageSlot;
-    }
-
-    public boolean isNextPageSlot(int slot) {
-        return slot == nextPageSlot;
-    }
+    public String getRawTitle() { return rawTitle; }
+    public String getTranslatedTitle() { return TextUtil.translateColors(rawTitle); }
+    public int getNormalizedInventorySize() { return guiRows * 9; }
+    public int getCloseSlot() { return closeSlot; }
+    public int getPrevPageSlot() { return prevPageSlot; }
+    public int getNextPageSlot() { return nextPageSlot; }
+    public boolean isPageInfoEnabled() { return pageInfoEnabled; }
+    public int getPageInfoSlot() { return pageInfoSlot; }
+    public Map<String, WarpItemConfig> getPredefinedItems() { return predefinedItems; }
+    public List<WarpItemConfig> getStaticItems() { return staticItems; }
 }

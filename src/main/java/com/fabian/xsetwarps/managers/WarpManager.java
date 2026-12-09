@@ -1,10 +1,12 @@
 package com.fabian.xsetwarps.managers;
 
+import com.fabian.xapi.utils.DebugLogger;
+import com.fabian.xapi.utils.FileUtil;
 import com.fabian.xsetwarps.XSetWarps;
 import com.fabian.xsetwarps.models.Warp;
-import com.fabian.xsetwarps.utils.DebugLogger;
-
 import org.bukkit.Bukkit;
+import org.bukkit.World;
+import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -22,86 +24,121 @@ import java.util.*;
  */
 public class WarpManager {
     private final XSetWarps plugin;
-    private final Map<String, Map<String, Warp>> warpsByFile; // fileName -> (warpName -> Warp)
+    private final DebugLogger.Context debug;
+    private final Map<String, Map<String, Warp>> warpsByFile; // fileName -> (lowerWarpName -> Warp)
     private final Map<String, FileConfiguration> configsByFile;
     private final Set<String> registeredPermissions = new HashSet<>();
     private final Object warpLock = new Object();
-    
+
     public WarpManager(XSetWarps plugin) {
         this.plugin = plugin;
-        this.warpsByFile = new HashMap<>();
+        this.debug = DebugLogger.forPlugin(plugin, "X-SetWarps");
+        this.warpsByFile = new LinkedHashMap<>();
         this.configsByFile = new HashMap<>();
-        DebugLogger.debug("WarpManager", "Constructing WarpManager, loading warps...");
+        debug.debug("WarpManager", "Constructing WarpManager, loading warps...");
         loadAllWarps();
     }
 
     /**
-     * Load all warp files from the warps folder
+     * Validates a warp name so it never creates nested YAML sections or invalid paths.
+     */
+    public static boolean isValidWarpName(String name) {
+        return name != null && !name.isEmpty() && name.matches("[a-zA-Z0-9_-]+");
+    }
+
+    /**
+     * Sanitizes a YAML file base name via X-API {@link FileUtil}.
+     */
+    public static String sanitizeFileName(String fileName) {
+        return FileUtil.sanitizeYamlFileName(fileName);
+    }
+
+    /**
+     * Centralized permission check for accessing a warp (shared across commands, GUI, tab-complete, and PAPI).
+     */
+    public boolean hasWarpAccess(CommandSender sender, Warp warp) {
+        if (sender == null || warp == null) return false;
+
+        if (warp.getPermission() != null && !warp.getPermission().trim().isEmpty()) {
+            return sender.hasPermission(warp.getPermission().trim());
+        }
+
+        boolean perWarpPermission = plugin.getConfig().getBoolean("warps.per-warp-permission", false);
+        boolean emptyPublic = plugin.getConfig().getBoolean("warps.empty-permission-public", true);
+
+        if (perWarpPermission || !emptyPublic) {
+            return sender.hasPermission("xsetwarps.warp.*")
+                    || sender.hasPermission("xsetwarps.warp." + warp.getName().toLowerCase(Locale.ROOT));
+        }
+
+        return true;
+    }
+
+    /**
+     * Checks whether a sender bypasses warp cooldowns (supports both canonical and legacy node).
+     */
+    public boolean hasBypassCooldown(CommandSender sender) {
+        return sender != null && (sender.hasPermission("xsetwarps.bypass-cooldown")
+                || sender.hasPermission("xsetwarps.bypass.cooldown"));
+    }
+
+    /**
+     * Load all warp files from the warps folder.
      */
     public void loadAllWarps() {
-        DebugLogger.debug("WarpManager", "loadAllWarps() called");
-        // Remove previously registered dynamic permissions before reloading
-        unregisterPermissions();
+        synchronized (warpLock) {
+            debug.debug("WarpManager", "loadAllWarps() called");
+            unregisterPermissions();
 
-        warpsByFile.clear();
-        configsByFile.clear();
-        
-        File warpsFolder = new File(plugin.getDataFolder(), "warps");
-        if (!warpsFolder.exists()) {
-            warpsFolder.mkdirs();
-            DebugLogger.debug("WarpManager", "Created warps/ directory");
-        }
-        
-        // Load all yml files from warps folder
-        File[] files = warpsFolder.listFiles((dir, name) -> name.endsWith(".yml"));
-        if (files != null) {
-            DebugLogger.debug("WarpManager", "Found " + files.length + " warp file(s) in warps/");
-            for (File file : files) {
-                String identifier = file.getName().replace(".yml", "");
-                DebugLogger.debug("WarpManager", "Loading warp file: " + identifier + ".yml");
-                loadWarpsFromFile(identifier);
-            }
-        } else {
-            DebugLogger.debug("WarpManager", "No warp files found in warps/");
-        }
-        
-        // Create default warps.yml if it doesn't exist
-        if (!warpsByFile.containsKey("warps")) {
-            File defaultFile = new File(warpsFolder, "warps.yml");
-            if (!defaultFile.exists()) {
-                plugin.saveResource("warps/warps.yml", false);
-            }
-            loadWarpsFromFile("warps");
-        }
+            warpsByFile.clear();
+            configsByFile.clear();
 
-        // Register all warp permissions so LuckPerms and other plugins can see them
-        registerPermissions();
-        DebugLogger.debug("WarpManager", "All warps loaded, total count: " + getTotalWarpCount());
+            File warpsFolder = new File(plugin.getDataFolder(), "warps");
+            if (!warpsFolder.exists()) {
+                warpsFolder.mkdirs();
+                debug.debug("WarpManager", "Created warps/ directory");
+            }
+
+            File[] files = warpsFolder.listFiles((dir, name) -> name.endsWith(".yml"));
+            if (files != null) {
+                Arrays.sort(files, Comparator.comparing(File::getName));
+                debug.debug("WarpManager", "Found " + files.length + " warp file(s) in warps/");
+                for (File file : files) {
+                    String identifier = file.getName().substring(0, file.getName().length() - 4);
+                    debug.debug("WarpManager", "Loading warp file: " + identifier + ".yml");
+                    loadWarpsFromFile(identifier);
+                }
+            } else {
+                debug.debug("WarpManager", "No warp files found in warps/");
+            }
+
+            if (!warpsByFile.containsKey("warps")) {
+                File defaultFile = new File(warpsFolder, "warps.yml");
+                if (!defaultFile.exists()) {
+                    plugin.saveResource("warps/warps.yml", false);
+                }
+                loadWarpsFromFile("warps");
+            }
+
+            registerPermissions();
+            debug.debug("WarpManager", "All warps loaded, total count: " + getTotalWarpCount());
+        }
     }
 
-    /**
-     * Register all dynamic warp permissions with Bukkit.
-     * This allows LuckPerms and other permission plugins to discover them.
-     */
     private void registerPermissions() {
         boolean perWarpPermission = plugin.getConfig().getBoolean("warps.per-warp-permission", false);
+        boolean emptyPublic = plugin.getConfig().getBoolean("warps.empty-permission-public", true);
 
         for (Warp warp : getAllWarps()) {
-            // Register custom permission (e.g. "warp.box", "warp.vip")
             if (warp.getPermission() != null && !warp.getPermission().trim().isEmpty()) {
-                registerPermission(warp.getPermission());
+                registerPermission(warp.getPermission().trim());
             }
-
-            // Register per-warp permission (e.g. "xsetwarps.warp.box") if enabled
-            if (perWarpPermission) {
-                registerPermission("xsetwarps.warp." + warp.getName().toLowerCase());
+            if (perWarpPermission || !emptyPublic) {
+                registerPermission("xsetwarps.warp." + warp.getName().toLowerCase(Locale.ROOT));
             }
         }
     }
 
-    /**
-     * Register a single permission with Bukkit if not already registered.
-     */
     private void registerPermission(String permission) {
         if (permission == null || permission.trim().isEmpty()) return;
 
@@ -116,9 +153,6 @@ public class WarpManager {
         }
     }
 
-    /**
-     * Remove all dynamically registered permissions (for reload).
-     */
     private void unregisterPermissions() {
         for (String perm : registeredPermissions) {
             try {
@@ -127,105 +161,118 @@ public class WarpManager {
                     Bukkit.getPluginManager().removePermission(existing);
                 }
             } catch (Exception ignored) {
-                // Permission may already be removed
             }
         }
         registeredPermissions.clear();
     }
 
-    /**
-     * Register a permission for a newly created warp.
-     * Call this after saving a new warp.
-     */
     public void registerWarpPermission(Warp warp) {
         if (warp.getPermission() != null && !warp.getPermission().trim().isEmpty()) {
-            registerPermission(warp.getPermission());
+            registerPermission(warp.getPermission().trim());
         }
-        if (plugin.getConfig().getBoolean("warps.per-warp-permission", false)) {
-            registerPermission("xsetwarps.warp." + warp.getName().toLowerCase());
+        if (plugin.getConfig().getBoolean("warps.per-warp-permission", false)
+                || !plugin.getConfig().getBoolean("warps.empty-permission-public", true)) {
+            registerPermission("xsetwarps.warp." + warp.getName().toLowerCase(Locale.ROOT));
         }
     }
-    
-    /**
-     * Load warps from a specific file
-     */
+
     private void loadWarpsFromFile(String identifier) {
         File warpsFile = new File(plugin.getDataFolder(), "warps/" + identifier + ".yml");
-        
+
         if (!warpsFile.exists()) {
             warpsFile.getParentFile().mkdirs();
-            // Don't save default resource for non-warps files
             if (identifier.equals("warps")) {
                 plugin.saveResource("warps/warps.yml", false);
             }
         }
-        
+
         FileConfiguration config = YamlConfiguration.loadConfiguration(warpsFile);
         configsByFile.put(identifier, config);
-        
-        Map<String, Warp> warpsInFile = new HashMap<>();
+
+        Map<String, Warp> warpsInFile = new LinkedHashMap<>();
         int count = 0;
-        
+
         for (String key : config.getKeys(false)) {
             ConfigurationSection section = config.getConfigurationSection(key);
             if (section == null) continue;
 
-            String worldName  = section.getString("world", "world");
-            double x          = section.getDouble("x");
-            double y          = section.getDouble("y");
-            double z          = section.getDouble("z");
-            float yaw         = (float) section.getDouble("yaw");
-            float pitch       = (float) section.getDouble("pitch");
+            String worldName = section.getString("world", "world");
+            double x = section.getDouble("x");
+            double y = section.getDouble("y");
+            double z = section.getDouble("z");
+            float yaw = (float) section.getDouble("yaw");
+            float pitch = (float) section.getDouble("pitch");
             String description = section.getString("description", "");
-            String createdBy  = section.getString("created-by", "unknown");
-            long createdAt    = section.getLong("created-at", System.currentTimeMillis());
+            String createdBy = section.getString("created-by", "unknown");
+            long createdAt = section.getLong("created-at", System.currentTimeMillis());
             String permission = section.getString("permission", "");
-            int cooldown = section.getInt("cooldown", -1); // -1 = use global default
+            int cooldown = section.getInt("cooldown", -1);
 
             Warp warp = new Warp(key, worldName, x, y, z, yaw, pitch, description, createdBy, createdAt, identifier);
             warp.setPermission(permission);
             warp.setCooldown(cooldown);
-            warpsInFile.put(key.toLowerCase(), warp);
+            warpsInFile.put(key.toLowerCase(Locale.ROOT), warp);
             count++;
         }
-        
+
         warpsByFile.put(identifier, warpsInFile);
-        DebugLogger.debug("WarpManager", "Loaded " + count + " warp(s) from " + identifier + ".yml");
+        debug.debug("WarpManager", "Loaded " + count + " warp(s) from " + identifier + ".yml");
+    }
+
+    public boolean saveWarp(Warp warp) {
+        return saveWarp(warp, false);
     }
 
     /**
-     * Save a warp to its respective file based on identifier
+     * Save a warp to its respective file based on identifier.
+     * Existing warps (same name) can always be updated even if max-warps is reached.
+     * If an existing warp is moved to a different category, it is removed from the old file.
      */
-    public boolean saveWarp(Warp warp) {
+    public boolean saveWarp(Warp warp, boolean bypassLimit) {
+        if (warp == null || !isValidWarpName(warp.getName())) {
+            return false;
+        }
+
         synchronized (warpLock) {
-            DebugLogger.debug("WarpManager", "Saving warp: " + warp.getName() + " (category: " + warp.getCategory() + ")");
+            debug.debug("WarpManager", "Saving warp: " + warp.getName() + " (category: " + warp.getCategory() + ")");
             String identifier = warp.getCategory();
-            
-            // Check max-warps limit (global)
-            int maxWarps = plugin.getConfig().getInt("warps.max-warps", -1);
-            if (maxWarps > 0 && getTotalWarpCount() >= maxWarps) {
-                DebugLogger.debug("WarpManager", "Max warps limit reached (" + maxWarps + "), cannot save warp: " + warp.getName());
-                return false;
+            String lowerName = warp.getName().toLowerCase(Locale.ROOT);
+
+            Warp existing = getWarp(warp.getName());
+            boolean isNewWarp = (existing == null);
+
+            if (isNewWarp && !bypassLimit) {
+                int maxWarps = plugin.getConfig().getInt("warps.max-warps", -1);
+                if (maxWarps > 0 && getTotalWarpCount() >= maxWarps) {
+                    debug.debug("WarpManager", "Max warps limit reached (" + maxWarps + "), cannot save warp: " + warp.getName());
+                    return false;
+                }
             }
 
-            // Ensure the file exists
-            Map<String, Warp> warpsInFile = warpsByFile.computeIfAbsent(identifier, k -> new HashMap<>());
-            warpsInFile.put(warp.getName().toLowerCase(), warp);
-            
-            // Save to config
+            // If updating an existing warp (possibly changing casing or moving category), remove old entry first
+            if (existing != null) {
+                String oldIdentifier = existing.getCategory();
+                if (!oldIdentifier.equals(identifier) || !existing.getName().equals(warp.getName())) {
+                    removeEntryFromFile(oldIdentifier, existing);
+                }
+            }
+
+            Map<String, Warp> warpsInFile = warpsByFile.computeIfAbsent(identifier, k -> new LinkedHashMap<>());
+            warpsInFile.put(lowerName, warp);
+
             FileConfiguration config = configsByFile.computeIfAbsent(identifier, k -> {
                 File file = new File(plugin.getDataFolder(), "warps/" + identifier + ".yml");
                 return YamlConfiguration.loadConfiguration(file);
             });
-            
+
             String path = warp.getName();
-            config.set(path + ".world",       warp.getWorldName());
-            config.set(path + ".x",           warp.getX());
-            config.set(path + ".y",           warp.getY());
-            config.set(path + ".z",           warp.getZ());
-            config.set(path + ".yaw",         warp.getYaw());
-            config.set(path + ".pitch",       warp.getPitch());
-            config.set(path + ".category",    warp.getCategory());
+            config.set(path + ".world", warp.getWorldName());
+            config.set(path + ".x", warp.getX());
+            config.set(path + ".y", warp.getY());
+            config.set(path + ".z", warp.getZ());
+            config.set(path + ".yaw", warp.getYaw());
+            config.set(path + ".pitch", warp.getPitch());
+            config.set(path + ".category", warp.getCategory());
             if (warp.getPermission() != null && !warp.getPermission().isEmpty()) {
                 config.set(path + ".permission", warp.getPermission());
             } else {
@@ -234,20 +281,22 @@ public class WarpManager {
             if (warp.getCooldown() >= 0) {
                 config.set(path + ".cooldown", warp.getCooldown());
             } else {
-                config.set(path + ".cooldown", null); // Don't write if using default
+                config.set(path + ".cooldown", null);
             }
             config.set(path + ".description", warp.getDescription());
-            config.set(path + ".created-by",  warp.getCreatedBy());
-            config.set(path + ".created-at",  warp.getCreatedAt());
+            config.set(path + ".created-by", warp.getCreatedBy());
+            config.set(path + ".created-at", warp.getCreatedAt());
 
             try {
                 File file = new File(plugin.getDataFolder(), "warps/" + identifier + ".yml");
+                if (!file.getParentFile().exists()) {
+                    file.getParentFile().mkdirs();
+                }
                 config.save(file);
-                // Register the permission so LuckPerms can see it immediately
                 registerWarpPermission(warp);
-                DebugLogger.debug("WarpManager", "Warp saved successfully: " + warp.getName());
+                debug.debug("WarpManager", "Warp saved successfully: " + warp.getName());
             } catch (IOException e) {
-                DebugLogger.debug("WarpManager", "Failed to save warp: " + warp.getName(), e);
+                debug.debug("WarpManager", "Failed to save warp: " + warp.getName(), e);
                 e.printStackTrace();
                 return false;
             }
@@ -255,130 +304,142 @@ public class WarpManager {
         }
     }
 
+    private void removeEntryFromFile(String identifier, Warp oldWarp) {
+        Map<String, Warp> oldMap = warpsByFile.get(identifier);
+        if (oldMap != null) {
+            oldMap.remove(oldWarp.getName().toLowerCase(Locale.ROOT));
+        }
+        FileConfiguration oldConfig = configsByFile.get(identifier);
+        if (oldConfig != null) {
+            oldConfig.set(oldWarp.getName(), null);
+            try {
+                File file = new File(plugin.getDataFolder(), "warps/" + identifier + ".yml");
+                oldConfig.save(file);
+            } catch (IOException e) {
+                debug.debug("WarpManager", "Failed to remove old warp entry: " + oldWarp.getName(), e);
+            }
+        }
+    }
+
     /**
-     * Delete a warp from its file
+     * Delete a warp from its file.
      */
     public void deleteWarp(String name) {
+        if (name == null) return;
         synchronized (warpLock) {
-            DebugLogger.debug("WarpManager", "Deleting warp: " + name);
+            debug.debug("WarpManager", "Deleting warp: " + name);
             Warp warp = getWarp(name);
             if (warp == null) {
-                DebugLogger.debug("WarpManager", "Warp not found for deletion: " + name);
+                debug.debug("WarpManager", "Warp not found for deletion: " + name);
                 return;
             }
-            
-            String identifier = warp.getCategory();
-            Map<String, Warp> warpsInFile = warpsByFile.get(identifier);
-            if (warpsInFile != null) {
-                warpsInFile.remove(name.toLowerCase());
-            }
-            
-            FileConfiguration config = configsByFile.get(identifier);
-            if (config != null) {
-                // Use the original warp name (case-sensitive) to remove from YAML
-                config.set(warp.getName(), null);
-                try {
-                    File file = new File(plugin.getDataFolder(), "warps/" + identifier + ".yml");
-                    config.save(file);
-                    DebugLogger.debug("WarpManager", "Warp deleted successfully: " + name);
-                } catch (IOException e) {
-                    DebugLogger.debug("WarpManager", "Failed to delete warp file entry: " + name, e);
-                    e.printStackTrace();
+
+            removeEntryFromFile(warp.getCategory(), warp);
+            debug.debug("WarpManager", "Warp deleted successfully: " + name);
+        }
+    }
+
+    /**
+     * Get a warp by name (searches all files).
+     */
+    public Warp getWarp(String name) {
+        if (name == null) return null;
+        String lowerName = name.toLowerCase(Locale.ROOT);
+        synchronized (warpLock) {
+            for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
+                Warp warp = warpsInFile.get(lowerName);
+                if (warp != null) {
+                    return warp;
                 }
             }
         }
-    }
-
-    /**
-     * Get a warp by name (searches all files)
-     */
-    public Warp getWarp(String name) {
-        String lowerName = name.toLowerCase();
-        for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
-            Warp warp = warpsInFile.get(lowerName);
-            if (warp != null) {
-                DebugLogger.debug("WarpManager", "getWarp(\"" + name + "\") -> found in category: " + warp.getCategory());
-                return warp;
-            }
-        }
-        DebugLogger.debug("WarpManager", "getWarp(\"" + name + "\") -> not found");
         return null;
     }
 
-    /**
-     * Check if a warp exists
-     */
     public boolean warpExists(String name) {
         return getWarp(name) != null;
     }
 
-    /**
-     * Get total warp count across all files
-     */
     public int getTotalWarpCount() {
-        int count = 0;
-        for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
-            count += warpsInFile.size();
+        synchronized (warpLock) {
+            int count = 0;
+            for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
+                count += warpsInFile.size();
+            }
+            return count;
         }
-        return count;
     }
 
-    /**
-     * Get all warp names (across all files)
-     */
     public Set<String> getWarpNames() {
-        Set<String> names = new HashSet<>();
-        for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
-            names.addAll(warpsInFile.keySet());
+        synchronized (warpLock) {
+            Set<String> names = new LinkedHashSet<>();
+            for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
+                for (Warp warp : warpsInFile.values()) {
+                    names.add(warp.getName());
+                }
+            }
+            return names;
         }
-        return names;
     }
 
-    /**
-     * Get warps from a specific file (identifier)
-     */
     public Map<String, Warp> getWarpsByIdentifier(String identifier) {
-        return warpsByFile.getOrDefault(identifier, new HashMap<>());
+        synchronized (warpLock) {
+            Map<String, Warp> map = warpsByFile.get(identifier);
+            return map != null ? new LinkedHashMap<>(map) : new LinkedHashMap<>();
+        }
     }
 
-    /**
-     * Get all available identifiers (file names without .yml)
-     */
     public Set<String> getIdentifiers() {
-        return new HashSet<>(warpsByFile.keySet());
+        synchronized (warpLock) {
+            return new LinkedHashSet<>(warpsByFile.keySet());
+        }
     }
 
-    /**
-     * Get all warps across all files
-     */
     public List<Warp> getAllWarps() {
-        List<Warp> allWarps = new ArrayList<>();
-        for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
-            allWarps.addAll(warpsInFile.values());
+        synchronized (warpLock) {
+            List<Warp> allWarps = new ArrayList<>();
+            for (Map<String, Warp> warpsInFile : warpsByFile.values()) {
+                allWarps.addAll(warpsInFile.values());
+            }
+            return allWarps;
         }
-        return allWarps;
     }
 
-    /**
-     * Get warps grouped by identifier
-     */
     public Map<String, List<Warp>> getWarpsGroupedByIdentifier() {
-        Map<String, List<Warp>> grouped = new LinkedHashMap<>();
-        for (Map.Entry<String, Map<String, Warp>> entry : warpsByFile.entrySet()) {
-            grouped.put(entry.getKey(), new ArrayList<>(entry.getValue().values()));
+        synchronized (warpLock) {
+            Map<String, List<Warp>> grouped = new LinkedHashMap<>();
+            for (Map.Entry<String, Map<String, Warp>> entry : warpsByFile.entrySet()) {
+                grouped.put(entry.getKey(), new ArrayList<>(entry.getValue().values()));
+            }
+            return grouped;
         }
-        return grouped;
+    }
+
+    private String resolveValidWorldName(String worldName) {
+        if (worldName != null) {
+            for (World w : Bukkit.getWorlds()) {
+                if (w.getName().equalsIgnoreCase(worldName)) {
+                    return w.getName();
+                }
+            }
+        }
+        List<World> worlds = Bukkit.getWorlds();
+        return worlds.isEmpty() ? (worldName != null ? worldName : "world") : worlds.get(0).getName();
     }
 
     /**
      * Export warps from a specific identifier (or all) to a YAML file.
-     * Returns the number of exported warps.
+     * Returns the number of exported warps, -2 if filename is invalid, or -1 on IO error.
      */
     public int exportWarps(String identifier, String fileName) {
+        String actualFileName = sanitizeFileName(fileName);
+        if (actualFileName == null) {
+            return -2;
+        }
+
         List<Warp> warpsToExport;
         if (identifier != null && !identifier.isEmpty()) {
-            Map<String, Warp> map = warpsByFile.get(identifier);
-            warpsToExport = map != null ? new ArrayList<>(map.values()) : new ArrayList<>();
+            warpsToExport = new ArrayList<>(getWarpsByIdentifier(identifier).values());
         } else {
             warpsToExport = getAllWarps();
         }
@@ -407,7 +468,6 @@ public class WarpManager {
         File exportDir = new File(plugin.getDataFolder(), "exports");
         if (!exportDir.exists()) exportDir.mkdirs();
 
-        String actualFileName = fileName.endsWith(".yml") ? fileName : fileName + ".yml";
         File file = new File(exportDir, actualFileName);
         try {
             export.save(file);
@@ -420,30 +480,27 @@ public class WarpManager {
 
     /**
      * Import warps from an export YAML file.
-     * Returns the number of imported warps.
+     * Returns the number of imported warps, -1 if file not found, or -2 if filename invalid.
      */
     public int importWarps(String fileName) {
-        String actualFileName = fileName.endsWith(".yml") ? fileName : fileName + ".yml";
-        File file = new File(plugin.getDataFolder(), "exports/" + actualFileName);
+        String actualFileName = FileUtil.sanitizeYamlFileName(fileName);
+        if (actualFileName == null) return -2;
 
+        File file = FileUtil.resolveCaseInsensitiveFile(new File(plugin.getDataFolder(), "exports"), actualFileName);
         if (!file.exists()) {
-            file = new File(plugin.getDataFolder(), "warps/" + actualFileName);
+            file = FileUtil.resolveCaseInsensitiveFile(new File(plugin.getDataFolder(), "warps"), actualFileName);
         }
-
         if (!file.exists()) return -1;
 
         YamlConfiguration config = YamlConfiguration.loadConfiguration(file);
         int count = 0;
 
         for (String key : config.getKeys(false)) {
+            if (!isValidWarpName(key)) continue;
             ConfigurationSection section = config.getConfigurationSection(key);
             if (section == null) continue;
 
-            String worldName = section.getString("world", "world");
-            final String wnCheck = worldName;
-            if (!Bukkit.getWorlds().stream().anyMatch(w -> w.getName().equalsIgnoreCase(wnCheck))) {
-                worldName = Bukkit.getWorlds().get(0).getName();
-            }
+            String worldName = resolveValidWorldName(section.getString("world", "world"));
             double x = section.getDouble("x");
             double y = section.getDouble("y");
             double z = section.getDouble("z");
@@ -453,6 +510,9 @@ public class WarpManager {
             String createdBy = section.getString("created-by", "imported");
             long createdAt = section.getLong("created-at", System.currentTimeMillis());
             String category = section.getString("category", Warp.DEFAULT_IDENTIFIER);
+            if (!isValidWarpName(category)) {
+                category = Warp.DEFAULT_IDENTIFIER;
+            }
             String permission = section.getString("permission", "");
             int cooldown = section.getInt("cooldown", -1);
 
@@ -461,18 +521,15 @@ public class WarpManager {
             warp.setCooldown(cooldown);
 
             if (!warpExists(key)) {
-                saveWarp(warp);
-                count++;
+                if (saveWarp(warp, true)) {
+                    count++;
+                }
             }
         }
 
         return count;
     }
 
-    /**
-     * Import warps from Essentials plugin.
-     * Returns the number of imported warps, or -2 if Essentials not found.
-     */
     public int importEssentialsWarps() {
         if (Bukkit.getPluginManager().getPlugin("Essentials") == null) return -2;
 
@@ -483,7 +540,7 @@ public class WarpManager {
         int count = 0;
 
         for (String key : config.getKeys(false)) {
-            // Essentials stores location as string: "world:x:y:z:yaw:pitch"
+            if (!isValidWarpName(key)) continue;
             String locStr = config.getString(key);
             if (locStr == null || locStr.isEmpty()) continue;
 
@@ -491,122 +548,39 @@ public class WarpManager {
             if (parts.length < 5) continue;
 
             try {
-                String worldName = parts[0];
+                String worldName = resolveValidWorldName(parts[0]);
                 double x = Double.parseDouble(parts[1]);
                 double y = Double.parseDouble(parts[2]);
                 double z = Double.parseDouble(parts[3]);
                 float yaw = Float.parseFloat(parts[4]);
                 float pitch = parts.length > 5 ? Float.parseFloat(parts[5]) : 0;
 
-                final String wnCheck = worldName;
-                if (!Bukkit.getWorlds().stream().anyMatch(w -> w.getName().equalsIgnoreCase(wnCheck))) {
-                    worldName = Bukkit.getWorlds().get(0).getName();
-                }
-
-                Warp warp = new Warp(key, worldName, x, y, z, yaw, pitch, "", "Essentials", System.currentTimeMillis(), Warp.DEFAULT_IDENTIFIER);
-
-                if (!warpExists(key)) {
-                    saveWarp(warp);
-                    count++;
-                }
-            } catch (NumberFormatException e) {
-                // Skip malformed entries
-            }
-        }
-
-        return count;
-    }
-
-    /**
-     * Import warps from a generic plugin warp file.
-     * Supports multiple formats: Essentials (colon-separated), CMI (section-based),
-     * and standard X-SetWarps export format.
-     * Returns the number of imported warps, or -1 if file not found, -2 if plugin not installed.
-     */
-    public int importPluginWarps(String pluginName, String filePath) {
-        if (Bukkit.getPluginManager().getPlugin(pluginName) == null) return -2;
-
-        File file = new File(filePath);
-        if (!file.exists()) return -1;
-
-        YamlConfiguration config = YamlConfiguration.loadConfiguration(file);
-        int count = 0;
-
-        for (String key : config.getKeys(false)) {
-            ConfigurationSection section = config.getConfigurationSection(key);
-            String worldName;
-            double x, y, z;
-            float yaw = 0, pitch = 0;
-
-            try {
-                if (section != null && (section.isSet("X") || section.isSet("x"))) {
-                    // Section-based format (CMI-style)
-                    worldName = section.getString("World", section.getString("world", "world"));
-                    x = section.getDouble("X", section.getDouble("x", 0));
-                    y = section.getDouble("Y", section.getDouble("y", 0));
-                    z = section.getDouble("Z", section.getDouble("z", 0));
-                    yaw = (float) section.getDouble("Yaw", section.getDouble("yaw", 0));
-                    pitch = (float) section.getDouble("Pitch", section.getDouble("pitch", 0));
-                } else {
-                    // Colon-separated string format (Essentials-style)
-                    String locStr = config.getString(key);
-                    if (locStr == null || locStr.isEmpty()) continue;
-                    String[] parts = locStr.split(":");
-                    if (parts.length < 4) continue;
-                    worldName = parts[0];
-                    x = Double.parseDouble(parts[1]);
-                    y = Double.parseDouble(parts[2]);
-                    z = Double.parseDouble(parts[3]);
-                    yaw = parts.length > 4 ? Float.parseFloat(parts[4]) : 0;
-                    pitch = parts.length > 5 ? Float.parseFloat(parts[5]) : 0;
-                }
-
-                final String wnCheck = worldName;
-                if (!Bukkit.getWorlds().stream().anyMatch(w -> w.getName().equalsIgnoreCase(wnCheck))) {
-                    worldName = Bukkit.getWorlds().get(0).getName();
-                }
-
-                Warp warp = new Warp(key, worldName, x, y, z, yaw, pitch, "", pluginName,
+                Warp warp = new Warp(key, worldName, x, y, z, yaw, pitch, "", "Essentials",
                         System.currentTimeMillis(), Warp.DEFAULT_IDENTIFIER);
 
-                if (!warpExists(key)) {
-                    saveWarp(warp);
+                if (!warpExists(key) && saveWarp(warp, true)) {
                     count++;
                 }
-            } catch (NumberFormatException e) {
-                plugin.logWarning("Skipping malformed warp entry: " + key);
+            } catch (NumberFormatException ignored) {
             }
         }
 
         return count;
     }
 
-    /**
-     * Auto-detect and import warps from all known installed warp plugins.
-     * Returns a map of plugin name -> number of warps imported.
-     */
     public Map<String, Integer> importFromAllPlugins() {
         Map<String, Integer> results = new LinkedHashMap<>();
 
-        // Essentials
         if (Bukkit.getPluginManager().getPlugin("Essentials") != null) {
-            int count = importEssentialsWarps();
-            results.put("Essentials", count);
+            results.put("Essentials", importEssentialsWarps());
         }
-
-        // CMI
         if (Bukkit.getPluginManager().getPlugin("CMI") != null) {
-            int count = importCMIWarps();
-            results.put("CMI", count);
+            results.put("CMI", importCMIWarps());
         }
 
         return results;
     }
 
-    /**
-     * Import warps from CMI plugin.
-     * Returns the number of imported warps, or -2 if CMI not found.
-     */
     public int importCMIWarps() {
         if (Bukkit.getPluginManager().getPlugin("CMI") == null) return -2;
 
@@ -616,27 +590,22 @@ public class WarpManager {
         YamlConfiguration config = YamlConfiguration.loadConfiguration(cmiWarps);
         int count = 0;
 
-        // CMI stores warps similar to Essentials
         for (String key : config.getKeys(false)) {
+            if (!isValidWarpName(key)) continue;
             ConfigurationSection section = config.getConfigurationSection(key);
             if (section == null) continue;
 
-            String worldName = section.getString("World", section.getString("world", "world"));
+            String worldName = resolveValidWorldName(section.getString("World", section.getString("world", "world")));
             double x = section.getDouble("X", section.getDouble("x", 0));
             double y = section.getDouble("Y", section.getDouble("y", 0));
             double z = section.getDouble("Z", section.getDouble("z", 0));
             float yaw = (float) section.getDouble("Yaw", section.getDouble("yaw", 0));
             float pitch = (float) section.getDouble("Pitch", section.getDouble("pitch", 0));
 
-            final String wnCheck = worldName;
-            if (!Bukkit.getWorlds().stream().anyMatch(w -> w.getName().equalsIgnoreCase(wnCheck))) {
-                worldName = Bukkit.getWorlds().get(0).getName();
-            }
+            Warp warp = new Warp(key, worldName, x, y, z, yaw, pitch, "", "CMI",
+                    System.currentTimeMillis(), Warp.DEFAULT_IDENTIFIER);
 
-            Warp warp = new Warp(key, worldName, x, y, z, yaw, pitch, "", "CMI", System.currentTimeMillis(), Warp.DEFAULT_IDENTIFIER);
-
-            if (!warpExists(key)) {
-                saveWarp(warp);
+            if (!warpExists(key) && saveWarp(warp, true)) {
                 count++;
             }
         }

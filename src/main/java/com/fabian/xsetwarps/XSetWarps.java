@@ -1,36 +1,43 @@
 package com.fabian.xsetwarps;
 
+import com.fabian.xapi.XAPI;
+import com.fabian.xapi.colors.TextUtil;
+import com.fabian.xapi.config.ConfigManager;
+import com.fabian.xapi.listeners.CommandFilterListener;
+import com.fabian.xapi.metrics.Metrics;
+import com.fabian.xapi.update.UpdateChecker;
+import com.fabian.xapi.utils.CommandUtil;
+import com.fabian.xapi.utils.DebugLogger;
 import com.fabian.xsetwarps.commands.*;
-import com.fabian.xsetwarps.managers.GUIManager;
-import com.fabian.xsetwarps.listeners.GUIListener;
-import com.fabian.xsetwarps.listeners.PlayerJoinListener;
 import com.fabian.xsetwarps.hooks.PlaceholderHook;
-import com.fabian.xsetwarps.managers.DependencyManager;
+import com.fabian.xsetwarps.listeners.PlayerJoinListener;
 import com.fabian.xsetwarps.managers.CooldownManager;
+import com.fabian.xsetwarps.managers.GUIManager;
 import com.fabian.xsetwarps.managers.LanguageManager;
+import com.fabian.xsetwarps.managers.TeleportManager;
 import com.fabian.xsetwarps.managers.WarpManager;
-import com.fabian.xsetwarps.metrics.Metrics;
-import com.fabian.xsetwarps.utils.ColorUtils;
-import com.fabian.xsetwarps.utils.CommandRegistrar;
-import com.fabian.xsetwarps.utils.ConfigUpdater;
-import com.fabian.xsetwarps.utils.DebugLogger;
-import com.fabian.xsetwarps.utils.TeleportEffects;
-import com.fabian.xsetwarps.utils.UpdateChecker;
 import org.bukkit.Bukkit;
-import org.bukkit.ChatColor;
+import org.bukkit.command.PluginCommand;
 import org.bukkit.configuration.file.FileConfiguration;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
-import java.util.UUID;
+import java.util.Arrays;
+import java.util.Locale;
 
 public class XSetWarps extends JavaPlugin {
 
     private static XSetWarps instance;
+
+    private ConfigManager configManager;
+    private DebugLogger.Context debug;
+    private WarpManager warpManager;
+    private LanguageManager languageManager;
+    private CooldownManager cooldownManager;
+    private TeleportManager teleportManager;
+    private UpdateChecker updateChecker;
+    private GUIManager guiManager;
+    private CommandFilterListener commandFilterListener;
+    private Metrics metrics;
 
     public static XSetWarps getInstance() {
         return instance;
@@ -48,19 +55,16 @@ public class XSetWarps extends JavaPlugin {
         getLogger().severe(message);
     }
 
-    private WarpManager warpManager;
-    private LanguageManager languageManager;
-    private CooldownManager cooldownManager;
-    private UpdateChecker updateChecker;
-    private GUIManager guiManager;
-    private TeleportEffects teleportEffects;
-    public UUID debugPlayer; // player who enabled debug via command (null = console-only via config)
-
     @Override
     public void onLoad() {
-        DebugLogger.debug("Lifecycle", "onLoad() called");
-        logInfo("&bX-SetWarps &fPre-Load &aStarted&f...");
-        new DependencyManager(this).loadDependencies();
+        instance = this;
+        XAPI.init(this);
+
+        try {
+            XAPI.loadAdventureLibraries();
+        } catch (Throwable t) {
+            logWarning("Could not pre-load Adventure libraries via X-API: " + t.getMessage());
+        }
     }
 
     @Override
@@ -68,135 +72,154 @@ public class XSetWarps extends JavaPlugin {
         instance = this;
 
         try {
-            // Initialize config managers first
             saveDefaultConfig();
-            DebugLogger.debug("Config", "Default config saved/loaded");
-            updateConfig();
-            checkConfigCode();
+            migrateLegacyConfigKeysIfNeeded();
+
+            this.configManager = XAPI.createConfigManager(this, "code");
+            this.debug = DebugLogger.forPlugin(this, "X-SetWarps");
+            this.debug.setDebug(getConfig().getBoolean("debug", false));
+            this.debug.debug("Config", "ConfigManager initialized via X-API");
+
             this.languageManager = new LanguageManager(this);
-            DebugLogger.debug("Config", "LanguageManager initialized");
+            this.debug.debug("Config", "LanguageManager initialized");
         } catch (Exception e) {
-            DebugLogger.debug("Config", "Failed to initialize config managers", e);
+            getLogger().severe("Failed to initialize config/language managers: " + e.getMessage());
             e.printStackTrace();
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
 
-        // Load libraries (already loaded in onLoad, but DependencyManager is for runtime libs)
-        // Dependencies are loaded in onLoad() via DependencyManager
-
-        // Initialize remaining managers
         try {
-            DebugLogger.debug("Init", "Initializing remaining managers...");
+            this.debug.debug("Init", "Initializing remaining managers...");
             this.warpManager = new WarpManager(this);
-            DebugLogger.debug("Init", "WarpManager initialized");
             this.cooldownManager = new CooldownManager(this);
+            this.teleportManager = new TeleportManager(this);
             this.guiManager = new GUIManager(this);
-            this.teleportEffects = new TeleportEffects(this);
-            DebugLogger.debug("Init", "All managers initialized");
+            this.debug.debug("Init", "All managers initialized");
 
-            // Register Commands
-            DebugLogger.debug("Command", "Registering commands...");
-            CommandRegistrar registrar = new CommandRegistrar(this);
+            // Register Commands via X-API CommandUtil
+            this.debug.debug("Command", "Registering commands...");
             WarpTabCompleter tabCompleter = new WarpTabCompleter(this);
 
-            getCommand("xsetwarp").setExecutor(new MainCommand(this));
-            getCommand("xsetwarp").setTabCompleter(tabCompleter);
+            PluginCommand mainCmd = getCommand("xsetwarp");
+            if (mainCmd != null) {
+                mainCmd.setExecutor(new MainCommand(this));
+                mainCmd.setTabCompleter(tabCompleter);
+            }
 
-            registrar.register("setwarp", new SetWarpCommand(this), null);
-            registrar.register("warp", new WarpCommand(this), tabCompleter);
-            registrar.register("delwarp", new DelWarpCommand(this), tabCompleter);
-            registrar.register("warps", new WarpsCommand(this), null, "warpgui");
-            registrar.register("warpinfo", new WarpInfoCommand(this), tabCompleter);
-            DebugLogger.debug("Command", "All commands registered");
+            CommandUtil.registerCommand(this, "setwarp", new SetWarpCommand(this), null,
+                    "Create a warp", "/setwarp <name> [id:<category>] [description]", null);
+            CommandUtil.registerCommand(this, "warp", new WarpCommand(this), tabCompleter,
+                    "Teleport to a warp", "/warp <name>", null);
+            CommandUtil.registerCommand(this, "delwarp", new DelWarpCommand(this), tabCompleter,
+                    "Delete a warp", "/delwarp <name>", null);
+            CommandUtil.registerCommand(this, "warps", new WarpsCommand(this), null,
+                    "List warps or open the warps GUI", "/warps", null, "warpgui");
+            CommandUtil.registerCommand(this, "warpinfo", new WarpInfoCommand(this), tabCompleter,
+                    "View warp details", "/warpinfo <name>", null);
+            this.debug.debug("Command", "All commands registered");
 
-            // Register Listeners
+            // Register Listeners via X-API
             Bukkit.getPluginManager().registerEvents(new PlayerJoinListener(this), this);
-            Bukkit.getPluginManager().registerEvents(new GUIListener(this, guiManager), this);
-
-            // Hide own namespaced commands from tab-completion (1.13+)
-            try {
-                Class<?> eventClass = Class.forName("org.bukkit.event.player.PlayerCommandSendEvent");
-                org.bukkit.event.HandlerList handlers = (org.bukkit.event.HandlerList) eventClass
-                        .getMethod("getHandlerList").invoke(null);
-                com.fabian.xsetwarps.listeners.CommandHideListener listener = new com.fabian.xsetwarps.listeners.CommandHideListener();
-                handlers.register(new org.bukkit.plugin.RegisteredListener(listener, (l, event) -> {
-                    if (eventClass.isInstance(event)) {
-                        listener.onCommandSend(event);
-                    }
-                }, org.bukkit.event.EventPriority.NORMAL, this, false));
-                DebugLogger.debug("Init", "CommandHideListener registered (reflection)");
-            } catch (Exception ignored) {}
-
-            DebugLogger.debug("Init", "Listeners registered");
+            XAPI.registerMenuListener(this);
+            this.commandFilterListener = new CommandFilterListener(
+                    this,
+                    Arrays.asList("xsetwarps", "x-setwarps"),
+                    false, false, false, false,
+                    null,
+                    () -> null
+            );
+            this.debug.debug("Init", "Listeners registered");
 
             // PlaceholderAPI Integration
             if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
-                DebugLogger.debug("PAPI", "PlaceholderAPI found, registering hook");
+                this.debug.debug("PAPI", "PlaceholderAPI found, registering hook");
                 new PlaceholderHook(this).register();
             } else {
-                DebugLogger.debug("PAPI", "PlaceholderAPI not found, skipping hook");
+                this.debug.debug("PAPI", "PlaceholderAPI not found, skipping hook");
             }
-
         } catch (Exception e) {
-            DebugLogger.debug("Init", "Failed to initialize managers", e);
+            this.debug.debug("Init", "Failed to initialize managers", e);
             e.printStackTrace();
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
 
-        // Check for updates
+        // Check for updates via X-API
         if (getConfig().getBoolean("updates.check", true)) {
-            DebugLogger.debug("Update", "Update checker enabled");
-            this.updateChecker = new UpdateChecker(this);
-            updateChecker.checkForUpdates();
+            this.debug.debug("Update", "Update checker enabled via X-API");
+            this.updateChecker = XAPI.createUpdateChecker(this, 132480, key -> languageManager.getRawForUpdater(key));
+            this.updateChecker.checkForUpdates();
         }
 
-        // Initialize bStats Metrics
+        // Initialize bStats Metrics via X-API
         setupMetrics();
 
         String version = getDescription().getVersion();
-        String lang = getConfig().getString("language", "EN").toUpperCase();
+        String lang = getConfig().getString("language", "EN").toUpperCase(Locale.ROOT);
 
-        Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+        Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8] &7----------------------------------------------"));
-        Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+        Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8]   &aEnabled v" + version + "! Enjoy warping!"));
-        Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
-                "&8[&bX-SetWarps&8]   &fStorage: &eYAML &7| &fLanguage: &e" + lang));
-        Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+        Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
+                "&8[&bX-SetWarps&8]   &fStorage: &eYAML &7| &fLanguage: &e" + lang + " &7| &fX-API: &bv" + XAPI.getVersion()));
+        Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8] &7----------------------------------------------"));
     }
 
     @Override
     public void onDisable() {
-        DebugLogger.debug("Init", "Plugin disabling...");
+        if (debug != null) {
+            debug.debug("Init", "Plugin disabling...");
+        }
+        if (teleportManager != null) {
+            teleportManager.cancelAll();
+        }
+        CommandUtil.unregisterCommand(this, "setwarp");
+        CommandUtil.unregisterCommand(this, "warp");
+        CommandUtil.unregisterCommand(this, "delwarp");
+        CommandUtil.unregisterCommand(this, "warps");
+        CommandUtil.unregisterCommand(this, "warpinfo");
 
-        Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+        if (commandFilterListener != null) {
+            commandFilterListener.unregister();
+            commandFilterListener = null;
+        }
+        if (metrics != null) {
+            metrics.shutdown();
+            metrics = null;
+        }
+        DebugLogger.unregister(this);
+
+        Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8] &7----------------------------------------------"));
-        Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+        Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8]   &cDisabled v" + getDescription().getVersion() + "! Out."));
-        Bukkit.getConsoleSender().sendMessage(ChatColor.translateAlternateColorCodes('&',
+        Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8] &7----------------------------------------------"));
     }
 
     private void setupMetrics() {
         if (getConfig().getBoolean("metrics", true)) {
             try {
-                int pluginId = 31698;
-                Metrics metrics = new Metrics(this, pluginId);
-                metrics.addCustomChart(new Metrics.SimplePie("language", () ->
+                this.metrics = XAPI.createMetrics(this, 31698);
+                this.metrics.addCustomChart(new Metrics.SimplePie("language", () ->
                         getConfig().getString("language", "en")));
-                metrics.addCustomChart(new Metrics.SingleLineChart("warps_count", () ->
+                this.metrics.addCustomChart(new Metrics.SingleLineChart("warps_count", () ->
                         warpManager.getTotalWarpCount()));
-                metrics.addCustomChart(new Metrics.SimplePie("gui_enabled", () ->
-                        getConfig().getBoolean("gui.enabled", true) ? "true" : "false"));
-                metrics.addCustomChart(new Metrics.SimplePie("per_warp_permission", () ->
-                        getConfig().getBoolean("warps.per-warp-permission", false) ? "true" : "false"));
+                this.metrics.addCustomChart(new Metrics.SimplePie("gui_enabled", () ->
+                        String.valueOf(getConfig().getBoolean("gui.enabled", true))));
+                this.metrics.addCustomChart(new Metrics.SimplePie("per_warp_permission", () ->
+                        String.valueOf(getConfig().getBoolean("warps.per-warp-permission", false))));
             } catch (Exception e) {
                 logWarning("Could not start bStats Metrics: " + e.getMessage());
             }
         }
+    }
+
+    public ConfigManager getConfigManager() {
+        return configManager;
     }
 
     public WarpManager getWarpManager() {
@@ -211,6 +234,10 @@ public class XSetWarps extends JavaPlugin {
         return cooldownManager;
     }
 
+    public TeleportManager getTeleportManager() {
+        return teleportManager;
+    }
+
     public UpdateChecker getUpdateChecker() {
         return updateChecker;
     }
@@ -219,79 +246,26 @@ public class XSetWarps extends JavaPlugin {
         return guiManager;
     }
 
-    public TeleportEffects getTeleportEffects() {
-        return teleportEffects;
-    }
-
     /**
-     * Checks the config 'code' value. If the disk config code is older than
-     * the JAR default code, the disk config is backed up and rebuilt from the
-     * JAR resource so users always get the latest config structure.
+     * Migrates pre-v1.1 flat config keys only if any legacy key actually exists on disk,
+     * keeping modern config comments completely untouched.
      */
-    private void checkConfigCode() {
-        File configFile = new File(getDataFolder(), "config.yml");
-        if (!configFile.exists()) return;
-
-        // Read code from JAR default
-        int jarCode = 0;
-        try {
-            YamlConfiguration jarDefaults = YamlConfiguration.loadConfiguration(
-                    new java.io.InputStreamReader(getResource("config.yml"), java.nio.charset.StandardCharsets.UTF_8));
-            jarCode = jarDefaults.getInt("code", 0);
-        } catch (Exception e) {
-            logWarning("Could not read config code from JAR: " + e.getMessage());
-            return;
-        }
-
-        // Read code from disk
-        YamlConfiguration diskConfig = YamlConfiguration.loadConfiguration(configFile);
-        int diskCode = diskConfig.getInt("code", 0);
-
-        if (diskCode < jarCode) {
-            DebugLogger.debug("Config", "Config code outdated (disk=" + diskCode + ", jar=" + jarCode + "), rebuilding...");
-            logInfo("&eConfig code outdated &f(disk=&f" + diskCode + "&f, jar=&f" + jarCode + "&f)&e. Rebuilding config...");
-
-            // Backup current config
-            File backupFile = new File(getDataFolder(), "config_old.yml");
-            try {
-                Files.copy(configFile.toPath(), backupFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                logInfo("&eOld config backed up to &fconfig_old.yml");
-            } catch (IOException e) {
-                logWarning("Could not back up config: " + e.getMessage());
-            }
-
-            // Rebuild config: write JAR default to disk
-            try {
-                saveResource("config.yml", true);
-                reloadConfig();
-                logInfo("&aConfig rebuilt successfully from JAR defaults &f(code=&f" + jarCode + "&f)&a.");
-            } catch (Exception e) {
-                logError("Failed to rebuild config: " + e.getMessage());
-            }
-        }
-    }
-
-    private void updateConfig() {
-        DebugLogger.debug("Config", "Running config migrations...");
+    private void migrateLegacyConfigKeysIfNeeded() {
+        reloadConfig();
         FileConfiguration config = getConfig();
         boolean changed = false;
 
-        // Migration: old nested metrics.enabled → flat metrics
         if (config.contains("metrics.enabled")) {
-            if (!config.contains("metrics")) {
-                config.set("metrics", config.getBoolean("metrics.enabled", true));
-            }
-            config.set("metrics.enabled", null);
-            if (config.isConfigurationSection("metrics")) {
-                // If metrics section still has other keys, keep it; otherwise clean up
-                if (config.getConfigurationSection("metrics").getKeys(false).isEmpty()) {
-                    config.set("metrics", true);
+            if (!config.contains("metrics") || config.isConfigurationSection("metrics")) {
+                boolean enabled = config.getBoolean("metrics.enabled", true);
+                config.set("metrics.enabled", null);
+                if (!config.isConfigurationSection("metrics") || config.getConfigurationSection("metrics").getKeys(false).isEmpty()) {
+                    config.set("metrics", enabled);
                 }
             }
             changed = true;
         }
 
-        // Migration: old flat check-updates → nested updates.check
         if (config.contains("check-updates")) {
             if (!config.contains("updates.check")) {
                 config.set("updates.check", config.getBoolean("check-updates", true));
@@ -300,37 +274,26 @@ public class XSetWarps extends JavaPlugin {
             changed = true;
         }
 
-        // Ensure updates.notify-on-join exists
-        if (!config.contains("updates.notify-on-join")) {
-            config.set("updates.notify-on-join", true);
-            changed = true;
-        }
-
-        // Migration mapping: Old Flat Key -> New Hierarchical Key
         String[][] migrations = {
-                { "help-message", "commands.help-message" },
-                { "max-warps", "warps.max-warps" },
-                { "per-warp-permission", "warps.per-warp-permission" },
-                { "cooldown", "teleport.cooldown" },
-                { "delay", "teleport.delay" },
-                { "delay-cancel-on-move", "teleport.cancel-on-move" },
-                { "delay-move-tolerance", "teleport.move-tolerance" }
+                {"help-message", "commands.help-message"},
+                {"max-warps", "warps.max-warps"},
+                {"per-warp-permission", "warps.per-warp-permission"},
+                {"cooldown", "teleport.cooldown"},
+                {"delay", "teleport.delay"},
+                {"delay-cancel-on-move", "teleport.cancel-on-move"},
+                {"delay-move-tolerance", "teleport.move-tolerance"}
         };
 
         for (String[] migration : migrations) {
-            String oldKey = migration[0];
-            String newKey = migration[1];
-            if (config.contains(oldKey)) {
-                // Only migrate if the new key doesn't exist yet
-                if (!config.contains(newKey)) {
-                    config.set(newKey, config.get(oldKey));
+            if (config.contains(migration[0])) {
+                if (!config.contains(migration[1])) {
+                    config.set(migration[1], config.get(migration[0]));
                 }
-                config.set(oldKey, null); // Remove old key
+                config.set(migration[0], null);
                 changed = true;
             }
         }
 
-        // Handle 'lenguage' typo migration specifically
         if (config.contains("lenguage")) {
             if (!config.contains("language")) {
                 config.set("language", config.get("lenguage"));
@@ -341,16 +304,7 @@ public class XSetWarps extends JavaPlugin {
 
         if (changed) {
             saveConfig();
-            DebugLogger.debug("Config", "Config migrations applied, saved to disk");
-            logInfo("&aConfig.yml has been updated to the latest format.");
-        } else {
-            DebugLogger.debug("Config", "No config migrations needed");
+            reloadConfig();
         }
-
-        // Run ConfigUpdater to add any missing keys from the JAR resource
-        DebugLogger.debug("Config", "Running ConfigUpdater to add missing keys...");
-        ConfigUpdater.update(this, "config.yml", new File(getDataFolder(), "config.yml"));
-        reloadConfig();
-        DebugLogger.debug("Config", "Config update complete");
     }
 }
