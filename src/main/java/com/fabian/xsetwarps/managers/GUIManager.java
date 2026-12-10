@@ -238,7 +238,7 @@ public class GUIManager {
 
         ItemBuilder builder;
         if (usePlayerHeads && warp.getCreatedBy() != null && !warp.getCreatedBy().equals("unknown")) {
-            builder = ItemBuilder.skullOwner(warp.getCreatedBy());
+            builder = ItemBuilder.playerSkull(warp.getCreatedBy());
         } else {
             builder = InventoryUtil.builder("ENDER_PEARL");
         }
@@ -270,7 +270,7 @@ public class GUIManager {
             return ItemBuilder.skull(skullTexture);
         }
         if (skullPlayer != null && !skullPlayer.isEmpty()) {
-            return ItemBuilder.skullOwner(skullPlayer);
+            return ItemBuilder.playerSkull(skullPlayer);
         }
         return ItemBuilder.skull();
     }
