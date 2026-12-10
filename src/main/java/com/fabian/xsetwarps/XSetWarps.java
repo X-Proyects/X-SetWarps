@@ -108,15 +108,15 @@ public class XSetWarps extends JavaPlugin {
             }
 
             CommandUtil.registerCommand(this, "setwarp", new SetWarpCommand(this), null,
-                    "Create a warp", "/setwarp <name> [id:<category>] [description]", null);
+                    "Create a warp", "/setwarp <name> [id:<category>] [description]", null, new String[0]);
             CommandUtil.registerCommand(this, "warp", new WarpCommand(this), tabCompleter,
-                    "Teleport to a warp", "/warp <name>", null);
+                    "Teleport to a warp", "/warp <name>", null, new String[0]);
             CommandUtil.registerCommand(this, "delwarp", new DelWarpCommand(this), tabCompleter,
-                    "Delete a warp", "/delwarp <name>", null);
+                    "Delete a warp", "/delwarp <name>", null, new String[0]);
             CommandUtil.registerCommand(this, "warps", new WarpsCommand(this), null,
-                    "List warps or open the warps GUI", "/warps", null, "warpgui");
+                    "List warps or open the warps GUI", "/warps", null, new String[]{"warpgui"});
             CommandUtil.registerCommand(this, "warpinfo", new WarpInfoCommand(this), tabCompleter,
-                    "View warp details", "/warpinfo <name>", null);
+                    "View warp details", "/warpinfo <name>", null, new String[0]);
             this.debug.debug("Command", "All commands registered");
 
             // Register Listeners via X-API
