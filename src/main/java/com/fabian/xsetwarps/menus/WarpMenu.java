@@ -164,12 +164,12 @@ public class WarpMenu extends PaginatedMenu {
 
     @Override
     protected ItemStack createPreviousButton(int currentPage, int totalPages) {
-        return guiManager.buildPrevPageItem(currentPage + 1, totalPages);
+        return guiManager.buildPrevPageItem(currentPage, totalPages);
     }
 
     @Override
     protected ItemStack createNextButton(int currentPage, int totalPages) {
-        return guiManager.buildNextPageItem(currentPage + 1, totalPages);
+        return guiManager.buildNextPageItem(currentPage, totalPages);
     }
 
     @Override
