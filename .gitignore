@@ -7,7 +7,7 @@ target/
 *.iws
 *.ipr
 settings.xml
-X-API/
 X-API
+x-api
 public
-aistudio
+.aistudio

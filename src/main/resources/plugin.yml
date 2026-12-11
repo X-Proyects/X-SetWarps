@@ -6,8 +6,7 @@ folia-supported: true
 authors: [Fabian]
 website: https://xproyects.qzz.io
 description: "A simple setwarps plugin and customizable."
-depend: [X-API]
-softdepend: [PlaceholderAPI, Essentials, CMI]
+softdepend: [X-API, PlaceholderAPI, Essentials, CMI]
 
 commands:
   xsetwarp:

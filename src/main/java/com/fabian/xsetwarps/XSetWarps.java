@@ -4,11 +4,11 @@ import com.fabian.xapi.XAPI;
 import com.fabian.xapi.colors.TextUtil;
 import com.fabian.xapi.config.ConfigManager;
 import com.fabian.xapi.listeners.CommandFilterListener;
-import com.fabian.xapi.metrics.Metrics;
 import com.fabian.xapi.update.UpdateChecker;
 import com.fabian.xapi.utils.CommandUtil;
 import com.fabian.xapi.utils.DebugLogger;
 import com.fabian.xsetwarps.commands.*;
+import com.fabian.xsetwarps.hooks.MetricsHook;
 import com.fabian.xsetwarps.hooks.PlaceholderHook;
 import com.fabian.xsetwarps.listeners.PlayerJoinListener;
 import com.fabian.xsetwarps.managers.CooldownManager;
@@ -37,7 +37,7 @@ public class XSetWarps extends JavaPlugin {
     private UpdateChecker updateChecker;
     private GUIManager guiManager;
     private CommandFilterListener commandFilterListener;
-    private Metrics metrics;
+    private MetricsHook metricsHook;
 
     public static XSetWarps getInstance() {
         return instance;
@@ -55,21 +55,33 @@ public class XSetWarps extends JavaPlugin {
         getLogger().severe(message);
     }
 
+    private boolean xapiReady = false;
+
     @Override
     public void onLoad() {
         instance = this;
-        XAPI.init(this);
-
-        try {
-            XAPI.loadAdventureLibraries();
-        } catch (Throwable t) {
-            logWarning("Could not pre-load Adventure libraries via X-API: " + t.getMessage());
+        this.xapiReady = com.fabian.xsetwarps.bootstrap.XAPIBootstrapper.ensurePresent(this);
+        if (xapiReady) {
+            try {
+                XAPI.init(this);
+                XAPI.loadAdventureLibraries();
+            } catch (Throwable t) {
+                logWarning("Could not pre-load Adventure libraries via X-API: " + t.getMessage());
+            }
         }
     }
 
     @Override
     public void onEnable() {
         instance = this;
+        if (!xapiReady) {
+            this.xapiReady = com.fabian.xsetwarps.bootstrap.XAPIBootstrapper.ensurePresentOnEnable(this);
+        }
+        if (!xapiReady) {
+            getLogger().severe("X-API is not loaded yet. Disabling X-SetWarps until the server restarts.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         try {
             saveDefaultConfig();
@@ -163,34 +175,46 @@ public class XSetWarps extends JavaPlugin {
         Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8]   &aEnabled v" + version + "! Enjoy warping!"));
         Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
-                "&8[&bX-SetWarps&8]   &fStorage: &eYAML &7| &fLanguage: &e" + lang + " &7| &fX-API: &bv" + XAPI.getVersion()));
+                "&8[&bX-SetWarps&8]   &fStorage: &eYAML &7| &fLanguage: &e" + lang));
         Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8] &7----------------------------------------------"));
     }
 
     @Override
     public void onDisable() {
+        if (!xapiReady) {
+            return;
+        }
         if (debug != null) {
             debug.debug("Init", "Plugin disabling...");
         }
         if (teleportManager != null) {
             teleportManager.cancelAll();
         }
-        CommandUtil.unregisterCommand(this, "setwarp");
-        CommandUtil.unregisterCommand(this, "warp");
-        CommandUtil.unregisterCommand(this, "delwarp");
-        CommandUtil.unregisterCommand(this, "warps");
-        CommandUtil.unregisterCommand(this, "warpinfo");
+        try {
+            CommandUtil.unregisterCommand(this, "setwarp");
+            CommandUtil.unregisterCommand(this, "warp");
+            CommandUtil.unregisterCommand(this, "delwarp");
+            CommandUtil.unregisterCommand(this, "warps");
+            CommandUtil.unregisterCommand(this, "warpinfo");
+        } catch (Throwable ignored) {
+        }
 
         if (commandFilterListener != null) {
-            commandFilterListener.unregister();
+            try {
+                commandFilterListener.unregister();
+            } catch (Throwable ignored) {
+            }
             commandFilterListener = null;
         }
-        if (metrics != null) {
-            metrics.shutdown();
-            metrics = null;
+        if (metricsHook != null) {
+            metricsHook.shutdown();
+            metricsHook = null;
         }
-        DebugLogger.unregister(this);
+        try {
+            DebugLogger.unregister(this);
+        } catch (Throwable ignored) {
+        }
 
         Bukkit.getConsoleSender().sendMessage(TextUtil.translateColors(
                 "&8[&bX-SetWarps&8] &7----------------------------------------------"));
@@ -201,21 +225,8 @@ public class XSetWarps extends JavaPlugin {
     }
 
     private void setupMetrics() {
-        if (getConfig().getBoolean("metrics", true)) {
-            try {
-                this.metrics = XAPI.createMetrics(this, 31698);
-                this.metrics.addCustomChart(new Metrics.SimplePie("language", () ->
-                        getConfig().getString("language", "en")));
-                this.metrics.addCustomChart(new Metrics.SingleLineChart("warps_count", () ->
-                        warpManager.getTotalWarpCount()));
-                this.metrics.addCustomChart(new Metrics.SimplePie("gui_enabled", () ->
-                        String.valueOf(getConfig().getBoolean("gui.enabled", true))));
-                this.metrics.addCustomChart(new Metrics.SimplePie("per_warp_permission", () ->
-                        String.valueOf(getConfig().getBoolean("warps.per-warp-permission", false))));
-            } catch (Exception e) {
-                logWarning("Could not start bStats Metrics: " + e.getMessage());
-            }
-        }
+        this.metricsHook = new MetricsHook(this);
+        this.metricsHook.start();
     }
 
     public ConfigManager getConfigManager() {
